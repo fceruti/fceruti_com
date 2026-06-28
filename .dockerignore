@@ -1,0 +1,7 @@
+# Allowlist: only ./Dockerfile and ./docker/ are needed to build the
+# image. Ignoring everything else keeps .kamal/secrets and any other
+# host-side config out of the build context entirely.
+*
+!Dockerfile
+!docker
+!docker/**

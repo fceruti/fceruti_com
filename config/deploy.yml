@@ -1,0 +1,140 @@
+# fceruti.com — WordPress on Kamal.
+#
+# Shape mirrors the sibling Stupendous repos (same Kimsufi box, same
+# GHCR registry, same `ubuntu` SSH user, same Kamal proxy out front).
+# The difference: WordPress is stateful PHP, so this repo adds a
+# MariaDB *accessory* and a bind-mount volume for the WordPress tree.
+# The web container is a thin wrapper over the official
+# `wordpress:php8.3-apache` image (see ./Dockerfile).
+#
+# ── Migration note ──────────────────────────────────────────────────
+# This repo is the SOLE owner of fceruti.com. The old Jekyll static
+# site that used to serve it was removed from `stupendous_static` and
+# archived to ../archive/fceruti.com. The Kamal proxy routes each
+# hostname to exactly one service, so nothing else may claim
+# fceruti.com / www.fceruti.com.
+
+service: fceruti_com
+image: stupendousapps/fceruti_com
+
+# The Kimsufi / Ubuntu cloud image disables root SSH and provisions an
+# `ubuntu` user with passwordless sudo — same as every sibling deploy.
+ssh:
+  user: ubuntu
+
+# Same box as macatlas / dotty_web / super_barato / stupendous_static
+# / stupendous_ops. The built-in Kamal proxy multiplexes every service
+# on 80/443 by Host header.
+servers:
+  web:
+    hosts:
+      - 51.161.116.221
+    options:
+      memory: 1g
+      memory-reservation: 256m
+
+# Kamal's proxy terminates TLS (one Let's Encrypt cert per host) and
+# forwards plain HTTP to Apache on port 80 inside the container. This
+# service owns fceruti.com outright; stupendous_static no longer lists
+# it (removed during the migration), so the proxy has a single route.
+proxy:
+  ssl: true
+  hosts:
+    - fceruti.com
+    - www.fceruti.com
+  app_port: 80
+  # WordPress has no /up. healthz.php (baked into the image, see
+  # Dockerfile) always returns 200 — even before the install wizard
+  # has run — so the very first deploy goes green instead of hanging
+  # on a health check that can't pass until the site exists.
+  healthcheck:
+    path: /healthz.php
+    interval: 5
+
+# GitHub Container Registry. PAT needs write:packages + read:packages,
+# stored in the macOS keychain (see .kamal/secrets + README).
+registry:
+  server: ghcr.io
+  username: fceruti
+  password:
+    - KAMAL_REGISTRY_PASSWORD
+
+# WordPress reads its DB connection from these env vars on FIRST boot
+# and bakes them into wp-config.php — which then lives in the volume.
+# Changing DB creds later means editing that file, not just this env
+# (see README "Gotchas").
+env:
+  clear:
+    # Accessory container name on the shared `kamal` Docker network:
+    # <service>-<accessory> = fceruti_com-db. Kamal auto-attaches both
+    # the app and the accessory to that network, so this resolves by
+    # Docker DNS with no host port exposed.
+    WORDPRESS_DB_HOST: fceruti_com-db
+    WORDPRESS_DB_NAME: fceruti_com
+    WORDPRESS_DB_USER: wordpress
+    # The proxy terminates TLS and talks plain HTTP to Apache, so PHP
+    # sees a non-HTTPS request. Without this, WordPress generates
+    # http:// URLs and 301-loops behind the proxy. Trust the proxy's
+    # X-Forwarded-Proto header and tell WordPress it's on HTTPS.
+    WORDPRESS_CONFIG_EXTRA: |
+      if (isset($_SERVER['HTTP_X_FORWARDED_PROTO']) && $_SERVER['HTTP_X_FORWARDED_PROTO'] === 'https') {
+          $_SERVER['HTTPS'] = 'on';
+      }
+  secret:
+    - WORDPRESS_DB_PASSWORD
+
+# WordPress core + wp-content (uploads, plugins, themes) AND the
+# generated wp-config.php all live under /var/www/html. Bind-mounting
+# the whole tree makes this behave like an ordinary WordPress install:
+# dashboard updates + plugin/theme installs persist across deploys, and
+# the image only bootstraps the first boot. (Alternative: mount just
+# wp-content for an immutable, image-pinned core — see README
+# "Architecture".)
+#
+# The host dir is created on demand by Docker (root-owned, empty); the
+# official image's entrypoint runs as root and chowns the tree to
+# www-data on first boot. So — unlike the Phoenix repos — do NOT chown
+# this to ubuntu:1000.
+volumes:
+  - "/data/fceruti_com/html:/var/www/html"
+
+# MariaDB sidecar. Booted by `kamal setup` (and `kamal accessory boot
+# db`), NOT touched by a plain `kamal deploy` — so the database
+# survives app redeploys. Same accessory pattern as stupendous_ops.
+accessories:
+  db:
+    image: mariadb:11.4
+    host: 51.161.116.221
+    # No `port:` → not published on the host. Only containers on the
+    # shared `kamal` network (the WordPress app) can reach it.
+    env:
+      clear:
+        MARIADB_DATABASE: fceruti_com
+        MARIADB_USER: wordpress
+      secret:
+        # MARIADB_PASSWORD holds the SAME value as the app's
+        # WORDPRESS_DB_PASSWORD (one keychain entry, exported under
+        # both names — see .kamal/secrets). MARIADB_ROOT_PASSWORD is
+        # admin-only (dumps, manual SQL).
+        - MARIADB_PASSWORD
+        - MARIADB_ROOT_PASSWORD
+    volumes:
+      - "/data/fceruti_com/mysql:/var/lib/mysql"
+
+aliases:
+  logs:    app logs -f
+  shell:   app exec --interactive --reuse "bash"
+  # wp-cli is baked into the image. Append a subcommand, e.g.
+  #   bin/kamal wp core version
+  #   bin/kamal wp plugin list
+  # (If your Kamal version doesn't forward args to aliases, use the
+  # explicit form in README "Day-two cheat sheet".)
+  wp:      app exec --interactive --reuse "wp --allow-root"
+  # Interactive MySQL shell into the DB accessory (prompts for the
+  # root password from your keychain).
+  db:      accessory exec --interactive --reuse db "mariadb -u root -p"
+  db-logs: accessory logs db -f
+
+# Build for amd64 — the standard Kimsufi architecture.
+builder:
+  arch: amd64

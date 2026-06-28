@@ -1,0 +1,9 @@
+# Kamal local-only secret overrides
+/.kamal/secrets.local
+
+# Bundler / Ruby
+/.bundle/
+/vendor/bundle
+
+# macOS
+.DS_Store
