@@ -44,7 +44,16 @@ RUN set -eux; \
     wp --allow-root --version
 
 # --- Always-200 health endpoint ----------------------------------------
-COPY docker/healthz.php /var/www/html/healthz.php
+# Served from OUTSIDE /var/www/html. The official image copies WordPress
+# from /usr/src/wordpress over /var/www/html at boot, and our deploy
+# bind-mounts a volume there — so anything COPY'd into /var/www/html is
+# shadowed at runtime. Instead we drop the file in /var/www (never
+# shadowed) and Apache-alias the URL to it; the global PHP handler still
+# executes it. This keeps the proxy health check green regardless of
+# WordPress install state or what's mounted.
+COPY docker/healthz.php /var/www/healthz.php
+COPY docker/healthz.conf /etc/apache2/conf-available/healthz.conf
+RUN a2enconf healthz
 
 # Stock image's ENTRYPOINT (docker-entrypoint.sh) + CMD
 # (apache2-foreground) are inherited unchanged.

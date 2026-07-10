@@ -76,10 +76,12 @@ env:
     # sees a non-HTTPS request. Without this, WordPress generates
     # http:// URLs and 301-loops behind the proxy. Trust the proxy's
     # X-Forwarded-Proto header and tell WordPress it's on HTTPS.
-    WORDPRESS_CONFIG_EXTRA: |
-      if (isset($_SERVER['HTTP_X_FORWARDED_PROTO']) && $_SERVER['HTTP_X_FORWARDED_PROTO'] === 'https') {
-          $_SERVER['HTTPS'] = 'on';
-      }
+    #
+    # MUST be a single line. The official image runs eval() on this at
+    # runtime (wp-config-docker.php), and Kamal passes env through a
+    # line-based docker --env-file, which keeps only the first line of a
+    # multi-line value — yielding a PHP parse error.
+    WORDPRESS_CONFIG_EXTRA: "if (isset($_SERVER['HTTP_X_FORWARDED_PROTO']) && $_SERVER['HTTP_X_FORWARDED_PROTO'] === 'https') { $_SERVER['HTTPS'] = 'on'; }"
   secret:
     - WORDPRESS_DB_PASSWORD
 

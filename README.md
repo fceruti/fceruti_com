@@ -85,15 +85,38 @@ bundle binstubs kamal   # (bin/kamal is already committed)
 
 ### 2. Keychain secrets (three entries)
 
+Interactive form (paste each value at the prompt), matching the sibling
+repos:
+
 ```sh
-# GHCR PAT (classic; scopes: write:packages, read:packages)
-security add-generic-password -a "$USER" -s fceruti-com-ghcr-pat -w
+security add-generic-password -a "$USER" -s fceruti-com-ghcr-pat  -w   # paste a GHCR PAT
+security add-generic-password -a "$USER" -s fceruti-com-db-root   -w   # paste `openssl rand -hex 32`
+security add-generic-password -a "$USER" -s fceruti-com-db-pass   -w   # paste `openssl rand -hex 32`
+```
 
-# MariaDB root password — make one up, store it
-security add-generic-password -a "$USER" -s fceruti-com-db-root -w
+Or the **copy-paste version that fills correct values automatically** —
+reuses the GHCR token you already use for the other repos and generates
+random DB passwords (`-U` makes it safe to re-run; only do so *before*
+the DB's first successful boot, otherwise you must wipe
+`/data/fceruti_com/mysql`):
 
-# WordPress DB user password — make one up, store it
-security add-generic-password -a "$USER" -s fceruti-com-db-pass -w
+```sh
+# GHCR PAT — reuse the token already stored for another repo (value never printed)
+security add-generic-password -U -a "$USER" -s fceruti-com-ghcr-pat -w \
+  "$(security find-generic-password -a "$USER" -s stupendous-static-ghcr-pat -w)"
+
+# DB passwords — fresh random hex (internal, never typed by a human)
+security add-generic-password -U -a "$USER" -s fceruti-com-db-root -w "$(openssl rand -hex 32)"
+security add-generic-password -U -a "$USER" -s fceruti-com-db-pass -w "$(openssl rand -hex 32)"
+```
+
+Verify all three resolve (lengths > 0, never prints values):
+
+```sh
+source .kamal/secrets 2>/dev/null
+for v in KAMAL_REGISTRY_PASSWORD MARIADB_ROOT_PASSWORD WORDPRESS_DB_PASSWORD MARIADB_PASSWORD; do
+  eval "echo \"$v: \${#$v}\""
+done
 ```
 
 ### 3. Docker login to GHCR
@@ -169,20 +192,29 @@ Snapshot both together (DB dump + `wp-content`) for a consistent restore.
 
 ## Gotchas
 
-- **`wp-config.php` is generated once.** Because the whole
-  `/var/www/html` is a volume, the WordPress entrypoint writes
-  `wp-config.php` on the **first** boot only. Changing `WORDPRESS_DB_*`
-  or `WORDPRESS_CONFIG_EXTRA` in `deploy.yml` afterwards has **no
-  effect** until you edit `/data/fceruti_com/html/wp-config.php` on the
-  host (or delete it to force regeneration).
-- **Baked image files only land on first boot.** Same reason: a file
-  added to the image at a path under `/var/www/html` (e.g. a new
-  `healthz.php`) won't appear in an already-populated volume. Copy it in
-  manually if needed.
-- **Health check must stay always-200.** Don't point
+- **`WORDPRESS_CONFIG_EXTRA` must be a single line.** The official image
+  runs `eval()` on it at runtime (`wp-config-docker.php`), and Kamal
+  ships env through a line-based docker `--env-file` that keeps only the
+  *first line* of a multi-line value — so a multi-line block silently
+  becomes a PHP parse error (500 on every page). Keep it on one line in
+  `deploy.yml`.
+- **The health endpoint lives outside the volume.** `/var/www/html` is a
+  bind-mount volume, and the image populates it from `/usr/src/wordpress`
+  at boot — so anything baked into the image *under* `/var/www/html`
+  (e.g. a `healthz.php`) is shadowed and never served. `healthz.php` is
+  therefore placed at `/var/www/healthz.php` and exposed via an Apache
+  alias (`docker/healthz.conf`). Don't move it into the docroot.
+- **DB creds + config-extra are read at runtime; salts are baked once.**
+  The generated `wp-config.php` reads `WORDPRESS_DB_*` and
+  `WORDPRESS_CONFIG_EXTRA` via `getenv_docker()` on every request, so
+  changing those in `deploy.yml` takes effect on the next deploy — no
+  volume edit needed. The auth salts, by contrast, are written into
+  `/data/fceruti_com/html/wp-config.php` at first-boot generation
+  (random unless you pin `WORDPRESS_AUTH_KEY` &c.); rotate them by
+  editing that file or deleting it to regenerate.
+- **Health check path** stays `/healthz.php` (always 200). Don't point
   `proxy.healthcheck.path` at `/` or `/wp-login.php` — both redirect
-  before install, which would stall the first deploy. Keep it on
-  `/healthz.php`.
+  before install and would stall the first deploy.
 
 ## The old Jekyll site
 
